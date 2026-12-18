@@ -1,0 +1,152 @@
+variant: fcos
+version: 1.4.0
+
+# Replace every YOUR_... placeholder before building.
+# WARNING: wipe_table below destroys everything on both NVMes and both HDDs.
+# Check `lsblk -f` first if any of them still hold data you want.
+
+passwd:
+  users:
+    - name: core
+      ssh_authorized_keys:
+        - YOUR_SSH_PUB_KEY_HERE
+      password_hash: YOUR_GOOD_PASSWORD_HASH_HERE
+
+storage:
+  directories:
+    - path: /etc/ucore-autorebase
+      mode: 0754
+
+  disks:
+    # appdata RAID-1 members (2x 1TB Crucial P3)
+    - device: /dev/disk/by-id/nvme-CT1000P3SSD8_2304E6A2017E
+      wipe_table: true
+      partitions:
+        - label: appdata-a
+          number: 1
+    - device: /dev/disk/by-id/nvme-CT1000P3SSD8_2304E6A27E90
+      wipe_table: true
+      partitions:
+        - label: appdata-b
+          number: 1
+    # media disks (2x 16TB Seagate)
+    - device: /dev/disk/by-id/ata-ST16000NM001G-2KK103_ZL2PPGXR
+      wipe_table: true
+      partitions:
+        - label: media1
+          number: 1
+    - device: /dev/disk/by-id/ata-ST16000NM000G-2KH103_ZL2A3MN2
+      wipe_table: true
+      partitions:
+        - label: media2
+          number: 1
+
+  raid:
+    - name: appdata
+      level: raid1
+      devices:
+        - /dev/disk/by-partlabel/appdata-a
+        - /dev/disk/by-partlabel/appdata-b
+
+  filesystems:
+    # Container configs. with_mount_unit makes this mount required for boot,
+    # so containers never start without their configs.
+    - device: /dev/md/appdata
+      path: /var/srv/appdata
+      format: xfs
+      wipe_filesystem: true
+      with_mount_unit: true
+      mount_options:
+        - context=system_u:object_r:container_file_t:s0
+    # Media disks. Mounted by the hand-written units below so a dead HDD
+    # does not drop the machine into emergency mode.
+    - device: /dev/disk/by-partlabel/media1
+      format: xfs
+      wipe_filesystem: true
+    - device: /dev/disk/by-partlabel/media2
+      format: xfs
+      wipe_filesystem: true
+
+systemd:
+  units:
+    - name: var-mnt-disk1.mount
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Media disk 1
+        [Mount]
+        What=/dev/disk/by-partlabel/media1
+        Where=/var/mnt/disk1
+        Type=xfs
+        Options=context=system_u:object_r:container_file_t:s0
+        [Install]
+        WantedBy=local-fs.target
+
+    - name: var-mnt-disk2.mount
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Media disk 2
+        [Mount]
+        What=/dev/disk/by-partlabel/media2
+        Where=/var/mnt/disk2
+        Type=xfs
+        Options=context=system_u:object_r:container_file_t:s0
+        [Install]
+        WantedBy=local-fs.target
+
+    # Requires the mergerfs package in the image (see server.yml).
+    - name: var-mnt-media.mount
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Media pool (mergerfs)
+        Wants=var-mnt-disk1.mount var-mnt-disk2.mount
+        After=var-mnt-disk1.mount var-mnt-disk2.mount
+        [Mount]
+        What=/var/mnt/disk1:/var/mnt/disk2
+        Where=/var/mnt/media
+        Type=fuse.mergerfs
+        Options=allow_other,category.create=mfs,moveonenospc=true,minfreespace=50G,dropcacheonclose=true,fsname=media
+        [Install]
+        WantedBy=local-fs.target
+
+    # Step 1: switch from stock ucore to your own image (unsigned), then reboot.
+    - name: ucore-unsigned-autorebase.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Autorebase to own unsigned OCI image and reboot
+        ConditionPathExists=!/etc/ucore-autorebase/unverified
+        ConditionPathExists=!/etc/ucore-autorebase/signed
+        After=network-online.target
+        Wants=network-online.target
+        [Service]
+        Type=oneshot
+        StandardOutput=journal+console
+        ExecStart=/usr/bin/rpm-ostree rebase --bypass-driver ostree-unverified-registry:ghcr.io/YOUR_GITHUB_USER/server:latest
+        ExecStart=/usr/bin/touch /etc/ucore-autorebase/unverified
+        ExecStart=/usr/bin/systemctl disable ucore-unsigned-autorebase.service
+        ExecStart=/usr/bin/systemctl reboot
+        [Install]
+        WantedBy=multi-user.target
+
+    # Step 2: rebase to the signed image, then reboot.
+    - name: ucore-signed-autorebase.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Autorebase to own signed OCI image and reboot
+        ConditionPathExists=/etc/ucore-autorebase/unverified
+        ConditionPathExists=!/etc/ucore-autorebase/signed
+        After=network-online.target
+        Wants=network-online.target
+        [Service]
+        Type=oneshot
+        StandardOutput=journal+console
+        ExecStart=/usr/bin/rpm-ostree rebase --bypass-driver ostree-image-signed:docker://ghcr.io/YOUR_GITHUB_USER/server:latest
+        ExecStart=/usr/bin/touch /etc/ucore-autorebase/signed
+        ExecStart=/usr/bin/systemctl disable ucore-signed-autorebase.service
+        ExecStart=/usr/bin/systemctl reboot
+        [Install]
+        WantedBy=multi-user.target
