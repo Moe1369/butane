@@ -1,10 +1,6 @@
 variant: fcos
 version: 1.4.0
 
-# Replace every YOUR_... placeholder before building.
-# WARNING: wipe_table below destroys everything on both NVMes and both HDDs.
-# Check `lsblk -f` first if any of them still hold data you want.
-
 passwd:
   users:
     - name: core
@@ -18,7 +14,6 @@ storage:
       mode: 0754
 
   disks:
-    # appdata RAID-1 members (2x 1TB Crucial P3)
     - device: /dev/disk/by-id/nvme-CT1000P3SSD8_2304E6A2017E
       wipe_table: true
       partitions:
@@ -29,7 +24,6 @@ storage:
       partitions:
         - label: appdata-b
           number: 1
-    # media disks (2x 16TB Seagate)
     - device: /dev/disk/by-id/ata-ST16000NM001G-2KK103_ZL2PPGXR
       wipe_table: true
       partitions:
@@ -49,8 +43,6 @@ storage:
         - /dev/disk/by-partlabel/appdata-b
 
   filesystems:
-    # Container configs. with_mount_unit makes this mount required for boot,
-    # so containers never start without their configs.
     - device: /dev/md/appdata
       path: /var/srv/appdata
       format: xfs
@@ -58,8 +50,6 @@ storage:
       with_mount_unit: true
       mount_options:
         - context=system_u:object_r:container_file_t:s0
-    # Media disks. Mounted by the hand-written units below so a dead HDD
-    # does not drop the machine into emergency mode.
     - device: /dev/disk/by-partlabel/media1
       format: xfs
       wipe_filesystem: true
@@ -95,7 +85,6 @@ systemd:
         [Install]
         WantedBy=local-fs.target
 
-    # Requires the mergerfs package in the image (see server.yml).
     - name: var-mnt-media.mount
       enabled: true
       contents: |
@@ -111,7 +100,6 @@ systemd:
         [Install]
         WantedBy=local-fs.target
 
-    # Step 1: switch from stock ucore to your own image (unsigned), then reboot.
     - name: ucore-unsigned-autorebase.service
       enabled: true
       contents: |
@@ -131,7 +119,6 @@ systemd:
         [Install]
         WantedBy=multi-user.target
 
-    # Step 2: rebase to the signed image, then reboot.
     - name: ucore-signed-autorebase.service
       enabled: true
       contents: |
